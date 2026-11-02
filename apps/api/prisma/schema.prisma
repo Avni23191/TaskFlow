@@ -1,0 +1,524 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// ==============================================================================
+// 1. Identity & Accounts
+// ==============================================================================
+
+model User {
+  id            String    @id @default(uuid()) @db.Uuid
+  email         String    @unique
+  passwordHash  String
+  emailVerified Boolean   @default(false)
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now()) @db.Timestamptz
+  updatedAt     DateTime  @updatedAt @db.Timestamptz
+
+  profile       UserProfile?
+  preferences   UserPreferences?
+  sessions      Session[]
+  verificationTokens EmailVerificationToken[]
+  passwordResetTokens PasswordResetToken[]
+
+  // Tasks & Assignments
+  createdTasks       Task[]            @relation("CreatedTasks")
+  taskAssignments    TaskAssignment[]  @relation("AssigneeAssignments")
+  reviewsPerformed   Review[]          @relation("Reviewer")
+  submissionsMade    Submission[]      @relation("Submitter")
+
+  // Contacts
+  sentContactRequests     ContactRequest[] @relation("SentRequests")
+  receivedContactRequests ContactRequest[] @relation("ReceivedRequests")
+  contactsAsUserA         Contact[]        @relation("ContactUserA")
+  contactsAsUserB         Contact[]        @relation("ContactUserB")
+
+  // Messaging
+  conversationMemberships ConversationParticipant[]
+  sentMessages            Message[]
+
+  // Notifications & Muting
+  notifications           Notification[]
+  notificationPreferences NotificationPreference[]
+  taskMutes               TaskMute[]
+
+  // Files & Activity
+  filesOwned              FileRecord[]
+  activityEvents          ActivityEvent[]
+
+  @@map("users")
+}
+
+model UserProfile {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @unique @db.Uuid
+  displayName String
+  avatarUrl   String?
+  bio         String?
+  createdAt   DateTime @default(now()) @db.Timestamptz
+  updatedAt   DateTime @updatedAt @db.Timestamptz
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_profiles")
+}
+
+model UserPreferences {
+  id                 String   @id @default(uuid()) @db.Uuid
+  userId             String   @unique @db.Uuid
+  theme              String   @default("SYSTEM") // LIGHT, DARK, SYSTEM
+  timezone           String   @default("UTC")
+  createdAt          DateTime @default(now()) @db.Timestamptz
+  updatedAt          DateTime @updatedAt @db.Timestamptz
+
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_preferences")
+}
+
+model Session {
+  id        String    @id @default(uuid()) @db.Uuid
+  tokenHash String    @unique
+  userId    String    @db.Uuid
+  expiresAt DateTime  @db.Timestamptz
+  revokedAt DateTime? @db.Timestamptz
+  userAgent String?
+  ipAddress String?
+  createdAt DateTime  @default(now()) @db.Timestamptz
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("sessions")
+}
+
+model EmailVerificationToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  tokenHash String    @unique
+  userId    String    @db.Uuid
+  expiresAt DateTime  @db.Timestamptz
+  usedAt    DateTime? @db.Timestamptz
+  createdAt DateTime  @default(now()) @db.Timestamptz
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tokenHash, expiresAt])
+  @@map("email_verification_tokens")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  tokenHash String    @unique
+  userId    String    @db.Uuid
+  expiresAt DateTime  @db.Timestamptz
+  usedAt    DateTime? @db.Timestamptz
+  createdAt DateTime  @default(now()) @db.Timestamptz
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tokenHash, expiresAt])
+  @@map("password_reset_tokens")
+}
+
+// ==============================================================================
+// 2. Tasks & Assignments
+// ==============================================================================
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum TaskVisibility {
+  FULL_PROGRESS
+  SUMMARY_ONLY
+  PRIVATE
+}
+
+enum AssignmentStatus {
+  PENDING_ACCEPTANCE
+  ACCEPTED
+  IN_PROGRESS
+  SUBMITTED
+  CHANGES_REQUESTED
+  APPROVED
+  EXPIRED
+  DECLINED
+  REMOVED
+}
+
+model Task {
+  id          String         @id @default(uuid()) @db.Uuid
+  creatorId   String         @db.Uuid
+  title       String
+  description String         @default("")
+  priority    TaskPriority   @default(MEDIUM)
+  dueDate     DateTime?      @db.Timestamptz
+  visibility  TaskVisibility @default(FULL_PROGRESS)
+  deletedAt   DateTime?      @db.Timestamptz // Soft delete (7 days recovery window)
+  createdAt   DateTime       @default(now()) @db.Timestamptz
+  updatedAt   DateTime       @updatedAt @db.Timestamptz
+
+  creator     User           @relation("CreatedTasks", fields: [creatorId], references: [id])
+  assignments TaskAssignment[]
+  mutes       TaskMute[]
+
+  @@index([creatorId, deletedAt])
+  @@index([dueDate])
+  @@map("tasks")
+}
+
+model TaskAssignment {
+  id          String           @id @default(uuid()) @db.Uuid
+  taskId      String           @db.Uuid
+  assigneeId  String           @db.Uuid
+  status      AssignmentStatus @default(PENDING_ACCEPTANCE)
+  acceptedAt  DateTime?        @db.Timestamptz
+  expiresAt   DateTime         @db.Timestamptz // 3-day acceptance window
+  createdAt   DateTime         @default(now()) @db.Timestamptz
+  updatedAt   DateTime         @updatedAt @db.Timestamptz
+
+  task        Task             @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  assignee    User             @relation("AssigneeAssignments", fields: [assigneeId], references: [id])
+  submissions Submission[]
+
+  @@unique([taskId, assigneeId])
+  @@index([assigneeId, status])
+  @@index([status, expiresAt])
+  @@map("task_assignments")
+}
+
+// ==============================================================================
+// 3. Submissions & Reviews
+// ==============================================================================
+
+enum SubmissionState {
+  PENDING_REVIEW
+  WITHDRAWN
+  REVIEWED
+}
+
+enum ReviewDecision {
+  APPROVED
+  RETURNED
+}
+
+model Submission {
+  id           String          @id @default(uuid()) @db.Uuid
+  assignmentId String          @db.Uuid
+  submitterId  String          @db.Uuid
+  comment      String          @default("")
+  state        SubmissionState @default(PENDING_REVIEW)
+  withdrawnAt  DateTime?       @db.Timestamptz
+  createdAt    DateTime        @default(now()) @db.Timestamptz
+
+  assignment   TaskAssignment  @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  submitter    User            @relation("Submitter", fields: [submitterId], references: [id])
+  files        SubmissionFile[]
+  reviews      Review[]
+
+  @@index([assignmentId, state])
+  @@map("submissions")
+}
+
+model SubmissionFile {
+  id           String     @id @default(uuid()) @db.Uuid
+  submissionId String     @db.Uuid
+  fileId       String     @db.Uuid
+
+  submission   Submission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  file         FileRecord @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@unique([submissionId, fileId])
+  @@map("submission_files")
+}
+
+model Review {
+  id              String         @id @default(uuid()) @db.Uuid
+  submissionId    String         @db.Uuid
+  reviewerId      String         @db.Uuid
+  decision        ReviewDecision
+  feedbackComment String         @default("")
+  createdAt       DateTime       @default(now()) @db.Timestamptz
+
+  submission      Submission     @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  reviewer        User           @relation("Reviewer", fields: [reviewerId], references: [id])
+
+  @@index([submissionId])
+  @@map("reviews")
+}
+
+// ==============================================================================
+// 4. Contacts & Messaging
+// ==============================================================================
+
+enum ContactRequestStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  CANCELLED
+}
+
+model ContactRequest {
+  id          String               @id @default(uuid()) @db.Uuid
+  senderId    String               @db.Uuid
+  recipientId String               @db.Uuid
+  status      ContactRequestStatus @default(PENDING)
+  createdAt   DateTime             @default(now()) @db.Timestamptz
+  updatedAt   DateTime             @updatedAt @db.Timestamptz
+
+  sender      User                 @relation("SentRequests", fields: [senderId], references: [id])
+  recipient   User                 @relation("ReceivedRequests", fields: [recipientId], references: [id])
+
+  @@unique([senderId, recipientId])
+  @@index([recipientId, status])
+  @@map("contact_requests")
+}
+
+model Contact {
+  id        String   @id @default(uuid()) @db.Uuid
+  userAId   String   @db.Uuid
+  userBId   String   @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  userA     User     @relation("ContactUserA", fields: [userAId], references: [id])
+  userB     User     @relation("ContactUserB", fields: [userBId], references: [id])
+
+  @@unique([userAId, userBId])
+  @@map("contacts")
+}
+
+model Conversation {
+  id           String                    @id @default(uuid()) @db.Uuid
+  title        String?
+  createdAt    DateTime                  @default(now()) @db.Timestamptz
+  updatedAt    DateTime                  @updatedAt @db.Timestamptz
+
+  participants ConversationParticipant[]
+  messages     Message[]
+
+  @@map("conversations")
+}
+
+model ConversationParticipant {
+  id             String       @id @default(uuid()) @db.Uuid
+  conversationId String       @db.Uuid
+  userId         String       @db.Uuid
+  joinedAt       DateTime     @default(now()) @db.Timestamptz
+
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@map("conversation_participants")
+}
+
+model Message {
+  id             String              @id @default(uuid()) @db.Uuid
+  conversationId String              @db.Uuid
+  senderId       String              @db.Uuid
+  content        String
+  createdAt      DateTime            @default(now()) @db.Timestamptz
+
+  conversation   Conversation        @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender         User                @relation(fields: [senderId], references: [id])
+  attachments    MessageAttachment[]
+
+  @@index([conversationId, createdAt])
+  @@map("messages")
+}
+
+model MessageAttachment {
+  id        String     @id @default(uuid()) @db.Uuid
+  messageId String     @db.Uuid
+  fileId    String     @db.Uuid
+
+  message   Message    @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  file      FileRecord @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, fileId])
+  @@map("message_attachments")
+}
+
+// ==============================================================================
+// 5. Notifications
+// ==============================================================================
+
+enum NotificationCategory {
+  ASSIGNMENT
+  COMMENT
+  STATUS_CHANGE
+  REVIEW
+  DEADLINE
+}
+
+model Notification {
+  id          String               @id @default(uuid()) @db.Uuid
+  recipientId String               @db.Uuid
+  category    NotificationCategory
+  title       String
+  message     String
+  targetType  String?              // e.g. "TASK", "SUBMISSION"
+  targetId    String?              @db.Uuid
+  isRead      Boolean              @default(false)
+  readAt      DateTime?            @db.Timestamptz
+  isArchived  Boolean              @default(false)
+  archivedAt  DateTime?            @db.Timestamptz
+  isPinned    Boolean              @default(false)
+  pinnedAt    DateTime?            @db.Timestamptz
+  deletedAt   DateTime?            @db.Timestamptz // Recently Deleted (30-day recovery)
+  createdAt   DateTime             @default(now()) @db.Timestamptz
+
+  recipient   User                 @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, isRead, isArchived, deletedAt])
+  @@index([recipientId, isPinned])
+  @@map("notifications")
+}
+
+model NotificationPreference {
+  id        String               @id @default(uuid()) @db.Uuid
+  userId    String               @db.Uuid
+  category  NotificationCategory
+  enabled   Boolean              @default(true)
+  createdAt DateTime             @default(now()) @db.Timestamptz
+  updatedAt DateTime             @updatedAt @db.Timestamptz
+
+  user      User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, category])
+  @@map("notification_preferences")
+}
+
+model TaskMute {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  taskId    String   @db.Uuid
+  mutedAt   DateTime @default(now()) @db.Timestamptz
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, taskId])
+  @@map("task_mutes")
+}
+
+// ==============================================================================
+// 6. Files & Documents
+// ==============================================================================
+
+enum FileScanStatus {
+  PENDING
+  CLEAN
+  MALICIOUS
+  INDETERMINATE
+  FAILED
+}
+
+model FileRecord {
+  id          String          @id @default(uuid()) @db.Uuid
+  ownerId     String          @db.Uuid
+  objectKey   String          @unique
+  filename    String
+  mimeType    String
+  sizeBytes   BigInt
+  checksum    String
+  scanStatus  FileScanStatus  @default(PENDING)
+  deletedAt   DateTime?       @db.Timestamptz
+  createdAt   DateTime        @default(now()) @db.Timestamptz
+
+  owner       User            @relation(fields: [ownerId], references: [id])
+  scanAttempts FileScanAttempt[]
+  submissionFiles SubmissionFile[]
+  messageAttachments MessageAttachment[]
+
+  @@index([ownerId, deletedAt])
+  @@map("files")
+}
+
+model FileScanAttempt {
+  id             String         @id @default(uuid()) @db.Uuid
+  fileId         String         @db.Uuid
+  scannerVersion String
+  result         FileScanStatus
+  details        String?
+  createdAt      DateTime       @default(now()) @db.Timestamptz
+
+  file           FileRecord     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@index([fileId])
+  @@map("file_scan_attempts")
+}
+
+// ==============================================================================
+// 7. Activity History
+// ==============================================================================
+
+model ActivityEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @db.Uuid // Nullable for system-generated events
+  eventType  String
+  targetType String
+  targetId   String   @db.Uuid
+  metadata   Json     @default("{}")
+  createdAt  DateTime @default(now()) @db.Timestamptz
+
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([targetType, targetId, createdAt])
+  @@index([actorId, createdAt])
+  @@map("activity_events")
+}
+
+// ==============================================================================
+// 8. Background Jobs
+// ==============================================================================
+
+enum BackgroundJobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model BackgroundJob {
+  id             String              @id @default(uuid()) @db.Uuid
+  jobType        String
+  payload        Json                @default("{}")
+  status         BackgroundJobStatus @default(PENDING)
+  runAfter       DateTime            @default(now()) @db.Timestamptz
+  attempts       Int                 @default(0)
+  maxAttempts    Int                 @default(5)
+  idempotencyKey String?             @unique
+  lockedAt       DateTime?           @db.Timestamptz
+  lockedBy       String?
+  lastError      String?
+  createdAt      DateTime            @default(now()) @db.Timestamptz
+  updatedAt      DateTime            @updatedAt @db.Timestamptz
+
+  attemptsList   BackgroundJobAttempt[]
+
+  @@index([status, runAfter])
+  @@map("background_jobs")
+}
+
+model BackgroundJobAttempt {
+  id        String        @id @default(uuid()) @db.Uuid
+  jobId     String        @db.Uuid
+  attempt   Int
+  error     String?
+  startedAt DateTime      @default(now()) @db.Timestamptz
+  endedAt   DateTime?     @db.Timestamptz
+
+  job       BackgroundJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+  @@map("background_job_attempts")
+}
