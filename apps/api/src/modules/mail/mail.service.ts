@@ -50,6 +50,17 @@ export const mailService = {
       return;
     }
 
+    if (env.EMAIL_TRANSPORT === 'apps_script') {
+      if (!env.APPS_SCRIPT_WEBHOOK_URL || !env.APPS_SCRIPT_SECRET) {
+        throw new AppError(
+          'Google Apps Script Gmail relay is not configured. Set APPS_SCRIPT_WEBHOOK_URL and APPS_SCRIPT_SECRET in environment variables.',
+          503,
+          'EMAIL_NOT_CONFIGURED'
+        );
+      }
+      return;
+    }
+
     if (env.EMAIL_TRANSPORT === 'brevo') {
       if (!env.BREVO_API_KEY || !env.GMAIL_USER) {
         throw new AppError(
@@ -86,6 +97,45 @@ export const mailService = {
         sentAt: new Date(),
       });
       return;
+    }
+
+    if (env.EMAIL_TRANSPORT === 'apps_script') {
+      try {
+        const res = await fetch(env.APPS_SCRIPT_WEBHOOK_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(15_000),
+          body: JSON.stringify({
+            secret: env.APPS_SCRIPT_SECRET,
+            to: params.to,
+            subject: params.subject,
+            text: params.text,
+            html: params.html,
+            fromName: env.GMAIL_FROM_NAME,
+          }),
+        });
+
+        const rawText = await res.text();
+        let parsed: { ok?: boolean; error?: string } | null = null;
+        try {
+          parsed = JSON.parse(rawText) as { ok?: boolean; error?: string };
+        } catch {
+          parsed = null;
+        }
+
+        if (!res.ok || !parsed?.ok) {
+          console.error('[MailService] Apps Script relay failed:', res.status, rawText.slice(0, 300));
+          throw new Error(parsed?.error || `HTTP ${res.status}`);
+        }
+        return;
+      } catch (err) {
+        console.error('[MailService] Apps Script send failed:', err);
+        throw new AppError(
+          'Failed to send verification email via Google Apps Script Gmail relay.',
+          502,
+          'EMAIL_DELIVERY_FAILED'
+        );
+      }
     }
 
     if (env.EMAIL_TRANSPORT === 'brevo') {

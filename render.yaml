@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: taskflow
+    runtime: node
+    plan: free
+    buildCommand: npm install -g pnpm && pnpm install --frozen-lockfile && pnpm --filter @taskflow/api prisma:generate && pnpm run build
+    startCommand: pnpm start:prod
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: EMAIL_TRANSPORT
+        value: apps_script
+      - key: GMAIL_FROM_NAME
+        value: TaskFlow
+      - key: LOG_LEVEL
+        value: info
+      - key: DATABASE_URL
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: APP_BASE_URL
+        sync: false
+      - key: API_BASE_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: APPS_SCRIPT_WEBHOOK_URL
+        sync: false
+      - key: APPS_SCRIPT_SECRET
+        sync: false

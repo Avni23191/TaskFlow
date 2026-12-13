@@ -45,3 +45,4 @@ postgres_data/
 coverage
 .nyc_output
 
+.neon
