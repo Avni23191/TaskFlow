@@ -3,7 +3,7 @@ services:
     name: taskflow
     runtime: node
     plan: free
-    buildCommand: npm install -g pnpm@10.33.2 && pnpm install --frozen-lockfile --prod=false && pnpm --filter @taskflow/api prisma:generate && pnpm run build
+    buildCommand: pnpm install --frozen-lockfile --prod=false && pnpm --filter @taskflow/api prisma:generate && pnpm run build
     startCommand: pnpm start:prod
     healthCheckPath: /api/v1/health
     envVars:
