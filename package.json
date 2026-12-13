@@ -28,5 +28,14 @@
   "dependencies": {
     "@neon/config": "^1.14.20",
     "@neon/env": "^2.1.23"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@prisma/client",
+      "@prisma/engines",
+      "argon2",
+      "esbuild",
+      "prisma"
+    ]
   }
 }

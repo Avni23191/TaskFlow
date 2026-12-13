@@ -3,7 +3,7 @@ services:
     name: taskflow
     runtime: node
     plan: free
-    buildCommand: npm install -g pnpm && pnpm install --frozen-lockfile && pnpm --filter @taskflow/api prisma:generate && pnpm run build
+    buildCommand: npm install -g pnpm@10.33.2 && pnpm install --frozen-lockfile --prod=false && pnpm --filter @taskflow/api prisma:generate && pnpm run build
     startCommand: pnpm start:prod
     healthCheckPath: /api/v1/health
     envVars:
@@ -21,12 +21,6 @@ services:
         sync: false
       - key: SESSION_SECRET
         generateValue: true
-      - key: APP_BASE_URL
-        sync: false
-      - key: API_BASE_URL
-        sync: false
-      - key: ALLOWED_ORIGINS
-        sync: false
       - key: APPS_SCRIPT_WEBHOOK_URL
         sync: false
       - key: APPS_SCRIPT_SECRET
