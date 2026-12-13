@@ -3,8 +3,14 @@ import { z } from 'zod';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-// Load .env from workspace root or current directory
-dotenv.config();
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const rootEnvPath = path.resolve(__dirname, '../../../../.env');
+const apiEnvPath = path.resolve(__dirname, '../../.env');
+
+// Load monorepo root .env first, then fallback to apps/api/.env (never overwriting CLI env vars)
+dotenv.config({ path: rootEnvPath });
+dotenv.config({ path: apiEnvPath });
 
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -17,6 +23,16 @@ const EnvSchema = z.object({
   APP_BASE_URL: z.string().default('http://localhost:5173'),
   ALLOWED_ORIGINS: z.string().default('http://localhost:5173'),
   LOG_LEVEL: z.enum(['error', 'warn', 'info', 'debug']).default('info'),
+  EMAIL_TRANSPORT: z.enum(['gmail', 'brevo', 'memory']).default('gmail'),
+  GMAIL_USER: z.string().trim().optional().default(''),
+  GMAIL_APP_PASSWORD: z.string().trim().optional().default(''),
+  GMAIL_SMTP_PORT: z.coerce.number().default(587),
+  GMAIL_FROM_NAME: z.string().trim().default('TaskFlow'),
+  BREVO_API_KEY: z.string().trim().optional().default(''),
+  SERVE_WEB_STATIC: z.coerce.boolean().default(true),
+  ARGON_MEMORY_COST: z.coerce.number().default(65536),
+  ARGON_TIME_COST: z.coerce.number().default(3),
+  ARGON_PARALLELISM: z.coerce.number().default(4),
   MAX_FILE_SIZE_BYTES: z.coerce.number().default(26214400), // 25 MB
   USER_STORAGE_QUOTA_BYTES: z.coerce.number().default(1073741824), // 1 GB
 });
@@ -39,3 +55,4 @@ try {
 }
 
 export const env = parsedEnv;
+

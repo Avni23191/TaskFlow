@@ -46,6 +46,7 @@ model User {
   notifications           Notification[]
   notificationPreferences NotificationPreference[]
   taskMutes               TaskMute[]
+  taskComments            TaskComment[]
 
   // Files & Activity
   filesOwned              FileRecord[]
@@ -98,15 +99,17 @@ model Session {
 }
 
 model EmailVerificationToken {
-  id        String    @id @default(uuid()) @db.Uuid
-  tokenHash String    @unique
-  userId    String    @db.Uuid
-  expiresAt DateTime  @db.Timestamptz
-  usedAt    DateTime? @db.Timestamptz
-  createdAt DateTime  @default(now()) @db.Timestamptz
+  id             String    @id @default(uuid()) @db.Uuid
+  tokenHash      String    @unique
+  userId         String    @db.Uuid
+  failedAttempts Int       @default(0)
+  expiresAt      DateTime  @db.Timestamptz
+  usedAt         DateTime? @db.Timestamptz
+  createdAt      DateTime  @default(now()) @db.Timestamptz
 
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([userId, expiresAt])
   @@index([tokenHash, expiresAt])
   @@map("email_verification_tokens")
 }
@@ -155,19 +158,24 @@ enum AssignmentStatus {
 }
 
 model Task {
-  id          String         @id @default(uuid()) @db.Uuid
-  creatorId   String         @db.Uuid
-  title       String
-  description String         @default("")
-  priority    TaskPriority   @default(MEDIUM)
-  dueDate     DateTime?      @db.Timestamptz
-  visibility  TaskVisibility @default(FULL_PROGRESS)
-  deletedAt   DateTime?      @db.Timestamptz // Soft delete (7 days recovery window)
-  createdAt   DateTime       @default(now()) @db.Timestamptz
-  updatedAt   DateTime       @updatedAt @db.Timestamptz
+  id                                String         @id @default(uuid()) @db.Uuid
+  creatorId                         String         @db.Uuid
+  title                             String
+  description                       String         @default("")
+  priority                          TaskPriority   @default(MEDIUM)
+  dueDate                           DateTime?      @db.Timestamptz
+  visibility                        TaskVisibility @default(FULL_PROGRESS)
+  cycleNumber                       Int            @default(1)
+  continueNotificationsWhileDeleted Boolean        @default(false)
+  overdueEventRecorded              Boolean        @default(false)
+  lastOverdueReminderAt             DateTime?      @db.Timestamptz
+  deletedAt                         DateTime?      @db.Timestamptz // Soft delete (7 days recovery window)
+  createdAt                         DateTime       @default(now()) @db.Timestamptz
+  updatedAt                         DateTime       @updatedAt @db.Timestamptz
 
-  creator     User           @relation("CreatedTasks", fields: [creatorId], references: [id])
+  creator     User             @relation("CreatedTasks", fields: [creatorId], references: [id])
   assignments TaskAssignment[]
+  comments    TaskComment[]
   mutes       TaskMute[]
 
   @@index([creatorId, deletedAt])
@@ -214,6 +222,7 @@ model Submission {
   id           String          @id @default(uuid()) @db.Uuid
   assignmentId String          @db.Uuid
   submitterId  String          @db.Uuid
+  cycleNumber  Int             @default(1)
   comment      String          @default("")
   state        SubmissionState @default(PENDING_REVIEW)
   withdrawnAt  DateTime?       @db.Timestamptz
@@ -226,6 +235,20 @@ model Submission {
 
   @@index([assignmentId, state])
   @@map("submissions")
+}
+
+model TaskComment {
+  id        String   @id @default(uuid()) @db.Uuid
+  taskId    String   @db.Uuid
+  authorId  String   @db.Uuid
+  content   String
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author    User     @relation(fields: [authorId], references: [id])
+
+  @@index([taskId, createdAt])
+  @@map("task_comments")
 }
 
 model SubmissionFile {
@@ -398,10 +421,11 @@ model NotificationPreference {
 }
 
 model TaskMute {
-  id        String   @id @default(uuid()) @db.Uuid
-  userId    String   @db.Uuid
-  taskId    String   @db.Uuid
-  mutedAt   DateTime @default(now()) @db.Timestamptz
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @db.Uuid
+  taskId      String   @db.Uuid
+  missedCount Int      @default(0)
+  mutedAt     DateTime @default(now()) @db.Timestamptz
 
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
@@ -522,3 +546,4 @@ model BackgroundJobAttempt {
   @@index([jobId])
   @@map("background_job_attempts")
 }
+

@@ -62,3 +62,4 @@ export enum BackgroundJobStatus {
   COMPLETED = 'COMPLETED',
   FAILED = 'FAILED',
 }
+

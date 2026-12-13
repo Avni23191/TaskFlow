@@ -1,8 +1,10 @@
 import { createServer } from './server.js';
 import { env } from './config/env.js';
 import { prisma } from './prisma.js';
+import { jobsService } from './modules/jobs/jobs.service.js';
 
 const app = createServer();
+jobsService.startWorker(60_000);
 
 const server = app.listen(env.PORT, () => {
   console.log(`====================================================`);
@@ -33,3 +35,4 @@ const handleGracefulShutdown = async (signal: string) => {
 
 process.on('SIGTERM', () => handleGracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => handleGracefulShutdown('SIGINT'));
+

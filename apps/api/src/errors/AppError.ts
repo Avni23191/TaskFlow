@@ -51,3 +51,4 @@ export class AppError extends Error {
     return new AppError(message, 500, ApiErrorCode.INTERNAL_ERROR, undefined, false);
   }
 }
+
