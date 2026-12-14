@@ -23,6 +23,12 @@ const SHARED_SECRET =
   PropertiesService.getScriptProperties().getProperty('SHARED_SECRET') ||
   'REPLACE_WITH_YOUR_RANDOM_SECRET';
 
+function doGet() {
+  return ContentService.createTextOutput(
+    JSON.stringify({ ok: true, service: 'TaskFlow Gmail Relay' })
+  ).setMimeType(ContentService.MimeType.JSON);
+}
+
 function doPost(e) {
   try {
     const body = JSON.parse(e.postData.contents || '{}');

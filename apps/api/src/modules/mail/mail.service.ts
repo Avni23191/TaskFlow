@@ -100,13 +100,24 @@ export const mailService = {
     }
 
     if (env.EMAIL_TRANSPORT === 'apps_script') {
+      const webhookUrl = env.APPS_SCRIPT_WEBHOOK_URL.trim();
+      const secret = env.APPS_SCRIPT_SECRET.trim();
+
+      if (webhookUrl.endsWith('/dev')) {
+        throw new AppError(
+          'APPS_SCRIPT_WEBHOOK_URL must use the production /exec URL, not /dev.',
+          502,
+          'EMAIL_DELIVERY_FAILED'
+        );
+      }
+
       try {
-        const res = await fetch(env.APPS_SCRIPT_WEBHOOK_URL, {
+        const res = await fetch(webhookUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: AbortSignal.timeout(15_000),
           body: JSON.stringify({
-            secret: env.APPS_SCRIPT_SECRET,
+            secret,
             to: params.to,
             subject: params.subject,
             text: params.text,
@@ -125,13 +136,36 @@ export const mailService = {
 
         if (!res.ok || !parsed?.ok) {
           console.error('[MailService] Apps Script relay failed:', res.status, rawText.slice(0, 300));
-          throw new Error(parsed?.error || `HTTP ${res.status}`);
+
+          const looksLikeHtml = rawText.trimStart().startsWith('<');
+          if (looksLikeHtml) {
+            throw new AppError(
+              'Google Apps Script returned a webpage instead of JSON. Check that APPS_SCRIPT_WEBHOOK_URL ends in /exec and deployment "Who has access" is set to "Anyone".',
+              502,
+              'EMAIL_DELIVERY_FAILED'
+            );
+          }
+
+          if (parsed?.error === 'Unauthorized') {
+            throw new AppError(
+              'Google Apps Script rejected the secret (Unauthorized). Verify SHARED_SECRET in Apps Script matches APPS_SCRIPT_SECRET in Render.',
+              502,
+              'EMAIL_DELIVERY_FAILED'
+            );
+          }
+
+          throw new AppError(
+            `Google Apps Script relay error: ${parsed?.error || `HTTP ${res.status}`}`,
+            502,
+            'EMAIL_DELIVERY_FAILED'
+          );
         }
         return;
       } catch (err) {
+        if (err instanceof AppError) throw err;
         console.error('[MailService] Apps Script send failed:', err);
         throw new AppError(
-          'Failed to send verification email via Google Apps Script Gmail relay.',
+          `Failed to reach Google Apps Script Gmail relay: ${err instanceof Error ? err.message : 'network error'}`,
           502,
           'EMAIL_DELIVERY_FAILED'
         );
