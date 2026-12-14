@@ -17,6 +17,12 @@ services:
         value: TaskFlow
       - key: LOG_LEVEL
         value: info
+      - key: ARGON_MEMORY_COST
+        value: "19456"
+      - key: ARGON_TIME_COST
+        value: "2"
+      - key: ARGON_PARALLELISM
+        value: "1"
       - key: DATABASE_URL
         sync: false
       - key: SESSION_SECRET

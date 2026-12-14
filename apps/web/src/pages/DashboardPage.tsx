@@ -10,6 +10,7 @@ interface DashboardPageProps {
   onNavigate: (path: string) => void;
   onOpenTaskDetail: (taskId: string) => void;
   onDataChanged: () => void;
+  onSummaryLoaded?: (summary: DashboardSummaryDto) => void;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -17,6 +18,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onNavigate,
   onOpenTaskDetail,
   onDataChanged,
+  onSummaryLoaded,
 }) => {
   const { user } = useAuth();
   const [summary, setSummary] = useState<DashboardSummaryDto | null>(null);
@@ -34,12 +36,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     try {
       const res = await apiFetch<DashboardSummaryDto>('/dashboard/summary');
       setSummary(res.data);
+      onSummaryLoaded?.(res.data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load dashboard');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onSummaryLoaded]);
 
   useEffect(() => {
     void loadSummary();

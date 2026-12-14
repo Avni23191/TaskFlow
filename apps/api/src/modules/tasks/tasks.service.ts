@@ -13,78 +13,189 @@ import { AppError } from '../../errors/AppError.js';
 import { activityService, DbClient } from '../activity/activity.service.js';
 import { notificationsService } from '../notifications/notifications.service.js';
 import { contactsService } from '../contacts/contacts.service.js';
+import { canonicalUserPair } from '../../utils/crypto.js';
 
 const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const EXPIRY_SWEEP_COOLDOWN_MS = 30 * 1000;
 const INACTIVE_STATUSES: AssignmentStatus[] = ['REMOVED', 'EXPIRED', 'DECLINED'];
 
-export async function expireStaleAssignments(db: DbClient = prisma) {
-  const now = new Date();
-  const stale = await db.taskAssignment.findMany({
-    where: {
-      status: 'PENDING_ACCEPTANCE',
-      expiresAt: { lte: now },
-    },
-    include: {
-      task: true,
-      assignee: { include: { profile: true } },
-    },
-  });
+let lastExpirySweepAt = 0;
+let inFlightExpirySweep: Promise<void> | null = null;
 
-  for (const item of stale) {
-    const updated = await db.taskAssignment.updateMany({
+export async function expireStaleAssignments(db: DbClient = prisma, force = false) {
+  if (db === prisma && !force) {
+    if (inFlightExpirySweep) {
+      return inFlightExpirySweep;
+    }
+    if (Date.now() - lastExpirySweepAt < EXPIRY_SWEEP_COOLDOWN_MS) {
+      return;
+    }
+  }
+
+  const runSweep = async () => {
+    const now = new Date();
+    const stale = await db.taskAssignment.findMany({
       where: {
-        id: item.id,
         status: 'PENDING_ACCEPTANCE',
         expiresAt: { lte: now },
       },
-      data: { status: 'EXPIRED' },
+      include: {
+        task: true,
+        assignee: { include: { profile: true } },
+      },
     });
 
-    if (updated.count === 1) {
-      const assigneeName = item.assignee.profile?.displayName || item.assignee.email;
-      await notificationsService.deliver(db, {
-        recipientId: item.task.creatorId,
-        category: NotificationCategory.ASSIGNMENT,
-        title: 'Assignment Expired',
-        message: `${assigneeName} did not accept "${item.task.title}" within 3 days. The assignment has expired.`,
-        targetType: 'TASK',
-        targetId: item.taskId,
-      });
-
-      await notificationsService.deliver(db, {
-        recipientId: item.assigneeId,
-        category: NotificationCategory.ASSIGNMENT,
-        title: 'Assignment Expired',
-        message: `Your assignment on "${item.task.title}" expired because it was not accepted within 3 days.`,
-        targetType: 'TASK',
-        targetId: item.taskId,
-      });
-
-      await activityService.recordEvent(db, {
-        actorId: null,
-        eventType: 'ASSIGNMENT_EXPIRED',
-        targetType: 'TASK',
-        targetId: item.taskId,
-        metadata: {
-          taskTitle: item.task.title,
-          assigneeId: item.assigneeId,
-          assigneeName,
+    for (const item of stale) {
+      const updated = await db.taskAssignment.updateMany({
+        where: {
+          id: item.id,
+          status: 'PENDING_ACCEPTANCE',
+          expiresAt: { lte: now },
         },
+        data: { status: 'EXPIRED' },
+      });
+
+      if (updated.count === 1) {
+        const assigneeName = item.assignee.profile?.displayName || item.assignee.email;
+        await notificationsService.deliver(db, {
+          recipientId: item.task.creatorId,
+          category: NotificationCategory.ASSIGNMENT,
+          title: 'Assignment Expired',
+          message: `${assigneeName} did not accept "${item.task.title}" within 3 days. The assignment has expired.`,
+          targetType: 'TASK',
+          targetId: item.taskId,
+        });
+
+        await notificationsService.deliver(db, {
+          recipientId: item.assigneeId,
+          category: NotificationCategory.ASSIGNMENT,
+          title: 'Assignment Expired',
+          message: `Your assignment on "${item.task.title}" expired because it was not accepted within 3 days.`,
+          targetType: 'TASK',
+          targetId: item.taskId,
+        });
+
+        await activityService.recordEvent(db, {
+          actorId: null,
+          eventType: 'ASSIGNMENT_EXPIRED',
+          targetType: 'TASK',
+          targetId: item.taskId,
+          metadata: {
+            taskTitle: item.task.title,
+            assigneeId: item.assigneeId,
+            assigneeName,
+          },
+        });
+      }
+    }
+
+    if (db === prisma) {
+      lastExpirySweepAt = Date.now();
+    }
+  };
+
+  if (db !== prisma) {
+    return runSweep();
+  }
+
+  inFlightExpirySweep = runSweep().finally(() => {
+    inFlightExpirySweep = null;
+  });
+  return inFlightExpirySweep;
+}
+
+export type CollaborationState = {
+  isContactRemoved: boolean;
+  isCollaborationPaused: boolean;
+};
+
+export type CollaborationLookupMap = Map<string, CollaborationState>;
+
+export function collaborationPairKey(creatorId: string, assigneeId: string): string {
+  const [userAId, userBId] = canonicalUserPair(creatorId, assigneeId);
+  return `${userAId}:${userBId}`;
+}
+
+export async function batchLoadCollaborationStates(
+  db: DbClient,
+  pairs: Array<{ creatorId: string; assigneeId: string }>
+): Promise<CollaborationLookupMap> {
+  const map: CollaborationLookupMap = new Map();
+  const uniquePairs = new Map<string, [string, string]>();
+
+  for (const { creatorId, assigneeId } of pairs) {
+    if (creatorId === assigneeId) {
+      map.set(collaborationPairKey(creatorId, assigneeId), {
+        isContactRemoved: false,
+        isCollaborationPaused: false,
+      });
+      continue;
+    }
+    const [userAId, userBId] = canonicalUserPair(creatorId, assigneeId);
+    const key = `${userAId}:${userBId}`;
+    if (!uniquePairs.has(key)) {
+      uniquePairs.set(key, [userAId, userBId]);
+    }
+  }
+
+  if (uniquePairs.size === 0) {
+    return map;
+  }
+
+  const pairFilters = Array.from(uniquePairs.values()).map(([userAId, userBId]) => ({
+    userAId,
+    userBId,
+  }));
+  const reqFilters = Array.from(uniquePairs.values()).flatMap(([u1, u2]) => [
+    { senderId: u1, recipientId: u2 },
+    { senderId: u2, recipientId: u1 },
+  ]);
+
+  const [contacts, pendingRequests] = await Promise.all([
+    db.contact.findMany({
+      where: { OR: pairFilters },
+      select: { userAId: true, userBId: true },
+    }),
+    db.contactRequest.findMany({
+      where: {
+        status: 'PENDING',
+        OR: reqFilters,
+      },
+      select: { senderId: true, recipientId: true },
+    }),
+  ]);
+
+  const contactSet = new Set(contacts.map((c) => `${c.userAId}:${c.userBId}`));
+  const pendingSet = new Set(
+    pendingRequests.map((r) => collaborationPairKey(r.senderId, r.recipientId))
+  );
+
+  for (const key of uniquePairs.keys()) {
+    if (contactSet.has(key)) {
+      map.set(key, { isContactRemoved: false, isCollaborationPaused: false });
+    } else {
+      map.set(key, {
+        isContactRemoved: true,
+        isCollaborationPaused: pendingSet.has(key),
       });
     }
   }
+
+  return map;
 }
 
 export async function getCollaborationState(db: DbClient, creatorId: string, assigneeId: string) {
   if (creatorId === assigneeId) {
     return { isContactRemoved: false, isCollaborationPaused: false };
   }
-  const areContacts = await contactsService.areAcceptedContacts(db, creatorId, assigneeId);
+  const [areContacts, hasPending] = await Promise.all([
+    contactsService.areAcceptedContacts(db, creatorId, assigneeId),
+    contactsService.hasPendingRequestBetween(db, creatorId, assigneeId),
+  ]);
   if (areContacts) {
     return { isContactRemoved: false, isCollaborationPaused: false };
   }
-  const hasPending = await contactsService.hasPendingRequestBetween(db, creatorId, assigneeId);
   // Rule 22 & 23: If contact removed and new request is pending -> paused; if removed with no pending request -> can continue existing task
   return {
     isContactRemoved: true,
@@ -120,9 +231,11 @@ type FullTaskRecord = Prisma.TaskGetPayload<{
 
 async function mapAssignmentDto(
   a: FullTaskRecord['assignments'][number],
-  creatorId: string
+  creatorId: string,
+  collabLookup?: CollaborationLookupMap
 ): Promise<TaskAssignmentDto> {
-  const collab = await getCollaborationState(prisma, creatorId, a.assigneeId);
+  const cached = collabLookup?.get(collaborationPairKey(creatorId, a.assigneeId));
+  const collab = cached ?? (await getCollaborationState(prisma, creatorId, a.assigneeId));
   return {
     id: a.id,
     taskId: a.taskId,
@@ -158,7 +271,11 @@ async function mapAssignmentDto(
   };
 }
 
-export async function mapTaskToSummary(task: FullTaskRecord, viewerId: string): Promise<TaskSummaryDto> {
+export async function mapTaskToSummary(
+  task: FullTaskRecord,
+  viewerId: string,
+  collabLookup?: CollaborationLookupMap
+): Promise<TaskSummaryDto> {
   const isCreator = task.creatorId === viewerId;
   const activeAssignments = task.assignments.filter((a) => !INACTIVE_STATUSES.includes(a.status));
   const approvedCount = activeAssignments.filter((a) => a.status === 'APPROVED').length;
@@ -168,7 +285,9 @@ export async function mapTaskToSummary(task: FullTaskRecord, viewerId: string): 
 
   const canSeeSummary = isCreator || task.visibility !== 'PRIVATE';
   const myAssignmentRecord = activeAssignments.find((a) => a.assigneeId === viewerId) || null;
-  const myAssignment = myAssignmentRecord ? await mapAssignmentDto(myAssignmentRecord, task.creatorId) : null;
+  const myAssignment = myAssignmentRecord
+    ? await mapAssignmentDto(myAssignmentRecord, task.creatorId, collabLookup)
+    : null;
 
   const pendingReviewCount = activeAssignments.filter((a) => a.status === 'SUBMITTED').length;
   const hasActiveWork = activeAssignments.some((a) =>
@@ -306,7 +425,14 @@ export const tasksService = {
       take: 100,
     });
 
-    return Promise.all(tasks.map((t) => mapTaskToSummary(t, userId)));
+    const collabPairs = tasks
+      .filter((t) =>
+        t.assignments.some((a) => !INACTIVE_STATUSES.includes(a.status) && a.assigneeId === userId)
+      )
+      .map((t) => ({ creatorId: t.creatorId, assigneeId: userId }));
+    const collabLookup = await batchLoadCollaborationStates(prisma, collabPairs);
+
+    return Promise.all(tasks.map((t) => mapTaskToSummary(t, userId, collabLookup)));
   },
 
   async getTaskDetail(userId: string, taskId: string): Promise<TaskDetailDto> {
@@ -331,8 +457,6 @@ export const tasksService = {
       throw AppError.notFound('Task not found');
     }
 
-    const summary = await mapTaskToSummary(task, userId);
-
     // Visibility rules (Rule 41-42):
     // - Creator sees all assignments & comments
     // - FULL_PROGRESS: active assignees see all active assignments & comments
@@ -345,9 +469,16 @@ export const tasksService = {
           : task.assignments.filter((a) => a.assigneeId === userId && !INACTIVE_STATUSES.includes(a.status));
     }
 
-    const mappedAssignments = await Promise.all(
-      visibleAssignments.map((a) => mapAssignmentDto(a, task.creatorId))
-    );
+    const collabPairs = [
+      ...visibleAssignments.map((a) => ({ creatorId: task.creatorId, assigneeId: a.assigneeId })),
+      { creatorId: task.creatorId, assigneeId: userId },
+    ];
+    const collabLookup = await batchLoadCollaborationStates(prisma, collabPairs);
+
+    const [summary, mappedAssignments] = await Promise.all([
+      mapTaskToSummary(task, userId, collabLookup),
+      Promise.all(visibleAssignments.map((a) => mapAssignmentDto(a, task.creatorId, collabLookup))),
+    ]);
 
     const visibleComments: TaskCommentDto[] = task.comments
       .filter((c) => {

@@ -8,7 +8,11 @@ import { prisma } from '../../prisma.js';
 import { AppError } from '../../errors/AppError.js';
 import { activityService } from '../activity/activity.service.js';
 import { notificationsService } from '../notifications/notifications.service.js';
-import { getCollaborationState } from '../tasks/tasks.service.js';
+import {
+  batchLoadCollaborationStates,
+  collaborationPairKey,
+  getCollaborationState,
+} from '../tasks/tasks.service.js';
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/);
@@ -43,10 +47,18 @@ export const submissionsService = {
       take: 50,
     });
 
+    const collabLookup = await batchLoadCollaborationStates(
+      prisma,
+      pendingSubmissions.map((sub) => ({ creatorId, assigneeId: sub.submitterId }))
+    );
+
     const items: PendingReviewQueueItemDto[] = [];
     for (const sub of pendingSubmissions) {
       const submitterName = sub.submitter.profile?.displayName || sub.submitter.email;
-      const collab = await getCollaborationState(prisma, creatorId, sub.submitterId);
+      const collab = collabLookup.get(collaborationPairKey(creatorId, sub.submitterId)) ?? {
+        isContactRemoved: false,
+        isCollaborationPaused: false,
+      };
       items.push({
         submissionId: sub.id,
         assignmentId: sub.assignmentId,

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { DashboardSummaryDto } from '@taskflow/contracts';
 import { useAuth } from './context/AuthContext';
 import { apiFetch } from './lib/api';
@@ -16,9 +16,23 @@ import { NotificationsPage } from './pages/NotificationsPage';
 import { ActivityPage } from './pages/ActivityPage';
 import { SettingsPage } from './pages/SettingsPage';
 
+const NON_DASHBOARD_PATHS = new Set([
+  'my-tasks',
+  'assigned-to-me',
+  'created-by-me',
+  'submissions-and-reviews',
+  'contacts',
+  'messages',
+  'notifications',
+  'activity-history',
+  'settings',
+]);
+
 export const App: React.FC = () => {
   const { user, loading } = useAuth();
   const [activePath, setActivePath] = useState<string>('dashboard');
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -40,8 +54,16 @@ export const App: React.FC = () => {
   }, [user]);
 
   useEffect(() => {
+    if (!user) return;
+    // When DashboardPage is active, it already fetches /dashboard/summary and syncs badges
+    if (!NON_DASHBOARD_PATHS.has(activePathRef.current)) return;
     void refreshBadges();
-  }, [refreshBadges, refreshTrigger]);
+  }, [user, refreshBadges, refreshTrigger]);
+
+  const handleDashboardSummaryLoaded = useCallback((summary: DashboardSummaryDto) => {
+    setUnreadNotificationsCount(summary.unreadNotificationsCount);
+    setPendingReviewsCount(summary.pendingReviewsCount);
+  }, []);
 
   const triggerRefresh = useCallback(() => {
     setRefreshTrigger((n) => n + 1);
@@ -68,6 +90,7 @@ export const App: React.FC = () => {
             onNavigate={setActivePath}
             onOpenTaskDetail={setSelectedTaskId}
             onDataChanged={triggerRefresh}
+            onSummaryLoaded={handleDashboardSummaryLoaded}
           />
         );
       case 'my-tasks':
@@ -150,6 +173,7 @@ export const App: React.FC = () => {
             onNavigate={setActivePath}
             onOpenTaskDetail={setSelectedTaskId}
             onDataChanged={triggerRefresh}
+            onSummaryLoaded={handleDashboardSummaryLoaded}
           />
         );
     }
